@@ -5,10 +5,13 @@ Three structured-output strategies, chosen per provider (override with LLM_STRUC
 * ``json_schema`` - native constrained decoding against a strict JSON Schema (OpenAI, Ollama).
 * ``tool``        - a forced function call whose parameters are the schema.
 * ``json_object`` - JSON mode + the schema embedded in the prompt (most portable).
+* ``plain``       - no response_format at all, schema in the prompt; last resort for endpoints
+  that reject JSON mode. Pydantic validation still applies.
 
 Whatever the strategy, the response is validated with Pydantic. If validation fails, the
 validation errors are sent back to the model for a bounded number of repair attempts.
-If the provider rejects the strategy itself (400), the client downgrades to ``json_object``.
+If the provider rejects the strategy itself (400), the client downgrades to ``json_object``,
+then to ``plain``.
 """
 
 from __future__ import annotations
@@ -77,9 +80,9 @@ class OpenAICompatClient:
                              "parameters": js},
             }]
             kwargs["tool_choice"] = {"type": "function", "function": {"name": name}}
-        else:
+        elif mode == "json_object":
             kwargs["response_format"] = {"type": "json_object"}
-        return kwargs
+        return kwargs  # "plain": no response_format; the prompt carries the schema
 
     @staticmethod
     def _schema_instruction(schema: type[BaseModel]) -> str:
@@ -102,7 +105,7 @@ class OpenAICompatClient:
 
         usage = Usage()
         mode = self.mode
-        sys_prompt = system if mode != "json_object" else system + "\n\n" + \
+        sys_prompt = system if mode not in ("json_object", "plain") else system + "\n\n" + \
             self._schema_instruction(schema)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": sys_prompt},
@@ -123,10 +126,11 @@ class OpenAICompatClient:
                     log.info("%s: %s, retrying", self.provider, last_error)
                     attempt += 1
                     continue
-                if mode != "json_object":
-                    log.warning("%s rejected %s mode (%s); falling back to json_object",
-                                self.provider, mode, str(exc)[:120])
-                    mode = "json_object"
+                if mode != "plain":
+                    fallback = "plain" if mode == "json_object" else "json_object"
+                    log.warning("%s rejected %s mode (%s); falling back to %s",
+                                self.provider, mode, str(exc)[:120], fallback)
+                    mode = fallback
                     messages[0]["content"] = system + "\n\n" + self._schema_instruction(schema)
                     continue
                 raise LLMError(f"{self.provider} bad request: {str(exc)[:200]}") from exc

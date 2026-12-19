@@ -35,18 +35,19 @@ python -m lead_enricher --file domains.txt               # writes output/output.
 
 ### Environment variables (`.env`)
 
-Only one LLM key is needed. Groq has a free tier and is the default.
+Only one LLM key is needed. Groq (console.groq.com) and Gemini (aistudio.google.com) both have
+free tiers; Groq is the default.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `LLM_PROVIDER` | `groq`, `openai`, `anthropic`, `ollama`, `together` | `groq` |
+| `LLM_PROVIDER` | `groq`, `gemini`, `openai`, `anthropic`, `ollama`, `together` | `groq` |
 | `LLM_MODEL` | Override the provider's default model | per provider |
-| `GROQ_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `TOGETHER_API_KEY` | Key for the chosen provider | - |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `TOGETHER_API_KEY` | Key for the chosen provider (`GOOGLE_API_KEY` also works for Gemini) | - |
 | `OLLAMA_BASE_URL` | Local Ollama server (no key, $0) | `http://localhost:11434/v1` |
 | `LLM_STRUCTURED_MODE` | Force `json_schema`, `tool` or `json_object` | per provider |
 | `SEARCH_PROVIDER` | `duckduckgo` (no key), `tavily`, `serpapi`, `none` | `duckduckgo` |
 | `TAVILY_API_KEY` / `SERPAPI_API_KEY` | For the search providers that need keys | - |
-| `LLM_CONCURRENCY` | Max LLM calls in flight (protects free-tier rate limits) | `1` for Groq, else `3` |
+| `LLM_CONCURRENCY` | Max LLM calls in flight (protects free-tier rate limits) | `1` for Groq, `2` for Gemini, else `3` |
 | `MAX_PAGES` | Pages per domain in the first pass | `8` |
 | `RENDER_MODE` | `auto` (browser only when needed), `always`, `never` | `auto` |
 | `AGENT_STEPS` | Max gap-filling navigation steps | `2` |
@@ -55,7 +56,8 @@ Only one LLM key is needed. Groq has a free tier and is the default.
 | `DOMAIN_TIMEOUT` | Seconds per domain, including time queued behind rate-limited LLM calls; what was found so far is kept | `420` |
 | `BROWSER_EXECUTABLE` | Use a specific Chrome/Chromium binary | Playwright's |
 
-Defaults per provider: Groq `llama-3.3-70b-versatile` (JSON mode), OpenAI `gpt-4o-mini`
+Defaults per provider: Groq `llama-3.3-70b-versatile` (JSON mode), Gemini `gemini-2.5-flash`
+(JSON mode via Google's OpenAI-compatible endpoint), OpenAI `gpt-4o-mini`
 (strict `json_schema`), Anthropic `claude-haiku-4-5` (forced tool call), Ollama `llama3.1:8b`
 (`json_schema`).
 
@@ -64,7 +66,7 @@ Defaults per provider: Groq `llama-3.3-70b-versatile` (JSON mode), OpenAI `gpt-4
 ```text
 python -m lead_enricher [domains ...] [--file domains.txt]
     -o output/output.json   --csv output/output.csv
-    --provider {groq,openai,anthropic,ollama,together}   --model NAME
+    --provider {anthropic,gemini,groq,ollama,openai,together}   --model NAME
     --render {auto,always,never}   --max-pages N   --agent-steps N   --concurrency N
     --domain-timeout SECONDS
     --search {duckduckgo,tavily,serpapi,none}   --no-robots
@@ -116,7 +118,7 @@ src/lead_enricher/
 └── llm/
     ├── base.py            # LLMClient protocol + Usage
     ├── schema.py          # Pydantic -> strict JSON Schema
-    ├── openai_compat.py   # OpenAI, Groq, Together, Ollama (json_schema | tool | json_object)
+    ├── openai_compat.py   # OpenAI, Groq, Gemini, Together, Ollama (json_schema|tool|json_object|plain)
     ├── anthropic_client.py# Anthropic (forced tool use)
     ├── pricing.py         # $/1M tokens table for cost logging
     └── factory.py
@@ -166,11 +168,12 @@ strategy depends on the provider:
 | --- | --- |
 | OpenAI, Ollama | native `response_format: json_schema, strict: true` |
 | Anthropic | forced tool call with the schema as `input_schema` |
-| Groq, Together | JSON mode + schema in the system prompt |
+| Groq, Gemini, Together | JSON mode + schema in the system prompt |
 
 Whatever the strategy, the reply is validated by Pydantic. On a validation error the errors are
 sent back to the model for up to two repair attempts. If a provider rejects a strategy (HTTP
-400), the client downgrades to JSON mode automatically. Validators also normalise data (overview
+400), the client downgrades to JSON mode, and if JSON mode is rejected too, to a plain prompt
+with the schema embedded. Validators also normalise data (overview
 cut to 2 sentences, emails lower-cased and checked, LinkedIn URLs canonicalised, confidence
 clamped to [0, 1]).
 

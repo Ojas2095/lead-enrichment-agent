@@ -132,3 +132,29 @@ async def test_groq_json_validate_failed_is_retried():
     sel, _ = await client.structured("sys", "user", LinkSelection, "next_pages")
     assert sel.urls == GOOD["urls"]
     assert len(fake.requests) == 2
+
+
+async def test_json_mode_rejected_falls_back_to_plain_prompt():
+    import httpx
+    from openai import BadRequestError
+
+    err = BadRequestError("response_format json_object is not supported",
+                          response=httpx.Response(400, request=httpx.Request("POST", "http://x")),
+                          body=None)
+    fake = FakeChat([err, _resp("```json\n" + json.dumps(GOOD) + "\n```")])
+    client = OpenAICompatClient("gemini", "m", "k", None, "json_object", client=fake)
+    sel, _ = await client.structured("sys", "user", LinkSelection, "next_pages")
+    assert sel.urls == GOOD["urls"]
+    assert "response_format" not in fake.requests[1]
+    assert "JSON Schema" in fake.requests[1]["messages"][0]["content"]
+
+
+def test_gemini_provider_settings(monkeypatch):
+    from lead_enricher.config import load_settings
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "g-key")
+    s = load_settings(env_file=None, provider="gemini")
+    assert s.api_key == "g-key"
+    assert s.model == "gemini-2.5-flash" and s.structured_mode == "json_object"
+    assert s.base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"

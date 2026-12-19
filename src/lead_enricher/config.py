@@ -9,7 +9,7 @@ from typing import Literal
 from dotenv import load_dotenv
 
 RenderMode = Literal["auto", "always", "never"]
-StructuredMode = Literal["json_schema", "tool", "json_object"]
+StructuredMode = Literal["json_schema", "tool", "json_object", "plain"]
 SearchProviderName = Literal["tavily", "serpapi", "duckduckgo", "none"]
 
 # A realistic desktop browser UA. Many sites serve degraded pages to unknown clients.
@@ -35,6 +35,13 @@ PROVIDERS: dict[str, ProviderDefaults] = {
         "llama-3.3-70b-versatile", "GROQ_API_KEY", "https://api.groq.com/openai/v1", "json_object"
     ),
     "openai": ProviderDefaults("gpt-4o-mini", "OPENAI_API_KEY", None, "json_schema"),
+    # Google Gemini through its OpenAI-compatible endpoint (free key at aistudio.google.com).
+    "gemini": ProviderDefaults(
+        "gemini-2.5-flash",
+        "GEMINI_API_KEY",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "json_object",
+    ),
     "together": ProviderDefaults(
         "meta-llama/Llama-3.3-70B-Instruct-Turbo",
         "TOGETHER_API_KEY",
@@ -116,6 +123,15 @@ class Settings:
         return replace(self, **clean)  # type: ignore[arg-type]
 
 
+def _api_key(provider: str, pdef: ProviderDefaults) -> str | None:
+    if pdef.key_env is None:
+        return "ollama"  # local server, no key
+    key = os.getenv(pdef.key_env)
+    if not key and provider == "gemini":
+        key = os.getenv("GOOGLE_API_KEY")  # the name Google's own SDKs use
+    return key or None
+
+
 def load_settings(env_file: str | None = ".env", **overrides: object) -> Settings:
     """Build Settings from `.env` + environment, then apply explicit overrides (CLI)."""
     if env_file:
@@ -132,7 +148,7 @@ def load_settings(env_file: str | None = ".env", **overrides: object) -> Setting
     base_url = os.getenv("LLM_BASE_URL", base_url) or base_url
 
     mode = os.getenv("LLM_STRUCTURED_MODE") or pdef.mode
-    if mode not in ("json_schema", "tool", "json_object"):
+    if mode not in ("json_schema", "tool", "json_object", "plain"):
         mode = pdef.mode
 
     search = (os.getenv("SEARCH_PROVIDER") or "duckduckgo").lower()
@@ -146,11 +162,13 @@ def load_settings(env_file: str | None = ".env", **overrides: object) -> Setting
     settings = Settings(
         provider=provider,
         model=os.getenv("LLM_MODEL") or pdef.model,
-        api_key=os.getenv(pdef.key_env) if pdef.key_env else "ollama",
+        api_key=_api_key(provider, pdef),
         base_url=base_url,
         structured_mode=mode,  # type: ignore[arg-type]
         # Groq's free tier has a low tokens-per-minute cap, so default to one call at a time.
-        llm_concurrency=_env_int("LLM_CONCURRENCY", 1 if provider == "groq" else 3),
+        llm_concurrency=_env_int(
+            "LLM_CONCURRENCY", {"groq": 1, "gemini": 2}.get(provider, 3)
+        ),
         price_input_per_m=_env_float("LLM_PRICE_INPUT_PER_M", None),
         price_output_per_m=_env_float("LLM_PRICE_OUTPUT_PER_M", None),
         max_pages=_env_int("MAX_PAGES", 8),
