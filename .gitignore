@@ -1,34 +1,12 @@
-# Python
 __pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-dist/
-build/
+*.pyc
 .venv/
 venv/
-env/
-
-# Environment / secrets
 .env
-.env.local
-*.env
-
-# Testing & tooling
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.coverage
-
-# Playwright
-playwright-report/
-test-results/
-
-# OS / editor
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-
-# Keep outputs directory structure; generated files can be committed when ready
-outputs/*.tmp
+*.egg-info/
+build/
+dist/
+runs/

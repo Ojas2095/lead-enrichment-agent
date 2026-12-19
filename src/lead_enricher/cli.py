@@ -1,229 +1,165 @@
-"""Command-line interface for the Autonomous Lead Enrichment Agent."""
+"""Command-line entry point.
+
+Examples:
+    python -m lead_enricher postman.com supabase.com vapi.ai
+    python -m lead_enricher --file domains.txt --provider openai --output out/output.json
+    python -m lead_enricher vapi.ai --no-llm --save-pages runs/pages     # crawl + clean only
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
 import logging
+import sys
+import time
 from pathlib import Path
-from typing import Sequence
 
 from rich.console import Console
 from rich.logging import RichHandler
 from rich.table import Table
 
-from lead_enricher.agent import enrich_domain
-from lead_enricher.browser import WebFetcher
-from lead_enricher.config import DEFAULT_DOMAINS, Settings
-from lead_enricher.discovery import normalize_domain
-from lead_enricher.exporters import write_csv, write_json
-from lead_enricher.llm import LLMExtractor
-from lead_enricher.schemas import CompanyEnrichment
+from . import __version__
+from .config import PROVIDERS, load_settings
+from .llm import LLMError, build_llm
+from .models import EnrichmentResult
+from .output import write_csv, write_json
+from .pipeline import enrich_domains
+
+console = Console(record=True)
 
 
-def _load_domains_from_file(path: Path) -> list[str]:
-    if not path.exists():
-        raise FileNotFoundError(f"Domain input file not found: {path}")
-    domains: list[str] = []
-    if path.suffix.lower() == ".csv":
-        with path.open("r", encoding="utf-8-sig") as fh:
-            reader = csv.reader(fh)
-            for row in reader:
-                if not row:
-                    continue
-                first = row[0].strip()
-                if first and first.lower() not in {"domain", "url", "website", "company"}:
-                    domains.append(first)
-    else:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            stripped = line.split("#", 1)[0].strip()
-            if stripped:
-                domains.append(stripped)
-    return domains
-
-
-def collect_domains(raw_domains: Sequence[str], input_file: Path | None) -> list[str]:
-    """Combine CLI/file domains, fall back to defaults, normalize, and deduplicate."""
-    candidates: list[str] = list(raw_domains)
-    if input_file is not None:
-        candidates.extend(_load_domains_from_file(input_file))
-    if not candidates:
-        candidates = list(DEFAULT_DOMAINS)
-
-    seen: set[str] = set()
-    normalized: list[str] = []
-    for raw in candidates:
-        host = normalize_domain(raw)
-        if host and host not in seen:
-            seen.add(host)
-            normalized.append(host)
-    return normalized
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
         prog="lead-enricher",
-        description="Autonomous Lead Enrichment Agent (Playwright + Token Optimization + Structured LLM).",
+        description="Crawl company websites and extract structured lead intelligence with an LLM.",
     )
-    parser.add_argument(
-        "domains",
-        nargs="*",
-        help="Target company domains (defaults to: postman.com supabase.com vapi.ai).",
-    )
-    parser.add_argument(
-        "--input",
-        type=Path,
-        default=None,
-        help="Optional .txt or .csv file containing target domains.",
-    )
-    parser.add_argument("--max-pages", type=int, default=None, help="Maximum pages crawled per domain.")
-    parser.add_argument("--max-steps", type=int, default=None, help="Maximum agent navigation steps per domain.")
-    parser.add_argument("--timeout", type=float, default=None, help="Per-page navigation timeout in seconds.")
-    parser.add_argument("--concurrency", type=int, default=None, help="Max concurrent domains.")
-    parser.add_argument(
-        "--agentic-nav",
-        action="store_true",
-        help="Use LLM-guided URL selection inside the bounded navigation loop.",
-    )
-    parser.add_argument(
-        "--use-search",
-        action="store_true",
-        help="Enrich missing founder LinkedIn URLs via Tavily or SerpAPI if configured.",
-    )
-    parser.add_argument("--out-json", type=Path, default=None, help="Output JSON file path.")
-    parser.add_argument("--out-csv", type=Path, default=None, help="Output CSV file path.")
-    parser.add_argument("--env-file", type=Path, default=None, help="Optional path to .env file.")
-    parser.add_argument("--verbose", action="store_true", help="Enable debug logging.")
-    return parser
+    p.add_argument("domains", nargs="*", help="Domains or URLs, e.g. postman.com")
+    p.add_argument("-f", "--file", help="Text file with one domain per line")
+    p.add_argument("-o", "--output", default="output/output.json", help="JSON output path")
+    p.add_argument("--csv", default="output/output.csv", help="CSV output path ('' to skip)")
+    p.add_argument("--provider", choices=sorted(PROVIDERS), help="LLM provider (default: .env)")
+    p.add_argument("--model", help="Model name (default: provider's default)")
+    p.add_argument("--no-llm", action="store_true", help="Crawl and clean only; no LLM calls")
+    p.add_argument("--max-pages", type=int, help="Pages per domain in the first pass")
+    p.add_argument("--render", choices=["auto", "always", "never"], help="Headless browser use")
+    p.add_argument("--concurrency", type=int, help="Domains processed in parallel")
+    p.add_argument("--agent-steps", type=int, help="Max gap-filling navigation steps")
+    p.add_argument("--domain-timeout", type=float,
+                   help="Seconds per domain before keeping what was found so far (default 420)")
+    p.add_argument("--search", choices=["tavily", "serpapi", "duckduckgo", "none"],
+                   help="LinkedIn lookup provider for leaders without a profile link")
+    p.add_argument("--no-robots", action="store_true", help="Do not check robots.txt")
+    p.add_argument("--save-pages", metavar="DIR", help="Save cleaned markdown of every page")
+    p.add_argument("--log-file", metavar="PATH", help="Save this terminal session as text")
+    p.add_argument("--env-file", default=".env", help="Path to .env (default: .env)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    return p.parse_args(argv)
 
 
-def _configure_logging(verbose: bool) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(message)s",
-        datefmt="[%X]",
-        handlers=[RichHandler(rich_tracebacks=False, show_path=False)],
-    )
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+def read_targets(args: argparse.Namespace) -> list[str]:
+    targets = list(args.domains)
+    if args.file:
+        for line in Path(args.file).read_text(encoding="utf-8").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                targets.append(line)
+    seen: set[str] = set()
+    return [t for t in targets if not (t.lower() in seen or seen.add(t.lower()))]  # type: ignore[func-returns-value]
 
 
-def _render_summary_table(results: Sequence[CompanyEnrichment], console: Console) -> None:
-    table = Table(title="Lead Enrichment Summary", show_lines=False)
-    table.add_column("Domain", style="bold cyan")
-    table.add_column("Status")
-    table.add_column("Pages", justify="right")
-    table.add_column("Emails", justify="right")
-    table.add_column("Leaders", justify="right")
-    table.add_column("Tokens Saved", justify="right")
-    table.add_column("LLM Tokens", justify="right")
-    table.add_column("Est. Cost", justify="right")
-    table.add_column("Confidence", justify="right")
-
-    total_tokens = 0
-    total_cost = 0.0
-    for item in results:
-        status_style = {
-            "success": "green",
-            "partial": "yellow",
-            "blocked": "magenta",
-            "failed": "red",
-        }.get(item.status, "white")
-        st = item.usage_stats
-        total_tokens += st.total_tokens
-        total_cost += st.estimated_cost_usd
+def summary_table(results: list[EnrichmentResult]) -> Table:
+    table = Table(title="Lead enrichment results", show_lines=False)
+    for col, kw in [("Domain", {}), ("Status", {}), ("Leaders", {"justify": "right"}),
+                    ("Emails", {"justify": "right"}), ("Confidence", {"justify": "right"}),
+                    ("Pages", {"justify": "right"}), ("Ctx tokens", {"justify": "right"}),
+                    ("LLM tokens", {"justify": "right"}), ("Cost $", {"justify": "right"}),
+                    ("Time s", {"justify": "right"})]:
+        table.add_column(col, **kw)  # type: ignore[arg-type]
+    colors = {"success": "green", "partial": "yellow", "failed": "red"}
+    for r in results:
+        cost = r.usage.estimated_cost_usd
         table.add_row(
-            item.domain,
-            f"[{status_style}]{item.status}[/{status_style}]",
-            str(len(item.pages_crawled)),
-            str(len(item.contact_points)),
-            str(len(item.key_leadership)),
-            f"{st.tokens_saved_pct:.1f}%",
-            f"{st.total_tokens:,}",
-            f"${st.estimated_cost_usd:.5f}",
-            f"{item.data_confidence_score:.2f}",
+            r.domain, f"[{colors[r.status]}]{r.status}[/]", str(len(r.leadership)),
+            str(len(r.contact_emails)), f"{r.confidence_score:.2f}",
+            f"{r.crawl.pages_ok}/{r.crawl.pages_attempted}",
+            f"{r.crawl.llm_context_tokens_est:,}", f"{r.usage.total_tokens:,}",
+            "n/a" if cost is None else f"{cost:.4f}", f"{r.duration_seconds:.1f}",
         )
+    return table
 
-    console.print()
-    console.print(table)
-    console.print(
-        f"[bold]Batch totals:[/bold] {len(results)} domain(s) | "
-        f"{total_tokens:,} tokens | est. ${total_cost:.5f} USD"
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        format="%(message)s",
+        handlers=[RichHandler(console=console, show_path=False, rich_tracebacks=True)],
     )
+    for noisy in ("httpx", "httpcore", "openai", "anthropic"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    targets = read_targets(args)
+    if not targets:
+        console.print("[red]No domains given.[/] Pass domains or --file domains.txt")
+        return 2
 
-async def _run_batch(domains: Sequence[str], settings: Settings, console: Console) -> list[CompanyEnrichment]:
-    llm = LLMExtractor(settings)
-    if not llm.is_configured:
-        console.print(
-            "[yellow]Warning:[/yellow] No LLM API key detected in environment/.env. "
-            "Running in deterministic-only mode (crawl + signals + meta description)."
+    try:
+        settings = load_settings(
+            env_file=args.env_file, provider=args.provider, model=args.model,
+            max_pages=args.max_pages, render_mode=args.render, concurrency=args.concurrency,
+            agent_steps=args.agent_steps, search_provider=args.search,
+            domain_timeout=args.domain_timeout,
+            save_pages_dir=args.save_pages,
+            respect_robots=False if args.no_robots else None,
+            use_llm=False if args.no_llm else None,
         )
-    else:
-        console.print(f"[dim]LLM provider: {llm.provider} | model: {llm.model}[/dim]")
+    except ValueError as exc:
+        console.print(f"[red]Config error:[/] {exc}")
+        return 2
 
-    semaphore = asyncio.Semaphore(settings.domain_concurrency)
-    results_by_index: dict[int, CompanyEnrichment] = {}
+    llm = None
+    if settings.use_llm:
+        try:
+            llm = build_llm(settings)
+        except LLMError as exc:
+            console.print(f"[red]{exc}[/]")
+            return 2
 
-    async with WebFetcher(
-        timeout_seconds=settings.page_timeout_seconds,
-        user_agent=settings.user_agent,
-    ) as fetcher:
+    console.rule(f"[bold]lead-enricher {__version__}")
+    console.print(
+        f"targets: {', '.join(targets)}\n"
+        f"llm: {settings.provider}/{settings.model} ({settings.structured_mode})"
+        if llm else f"targets: {', '.join(targets)}\nllm: disabled (--no-llm)"
+    )
+    console.print(f"render: {settings.render_mode} | max pages: {settings.max_pages} | "
+                  f"agent steps: {settings.agent_steps} | search: {settings.search_provider} | "
+                  f"robots.txt: {'on' if settings.respect_robots else 'off'}\n")
 
-        async def _worker(idx: int, domain: str) -> None:
-            async with semaphore:
-                result = await enrich_domain(domain, fetcher=fetcher, llm=llm, settings=settings)
-                results_by_index[idx] = result
-                # Save incremental progress atomically after every completed domain
-                partial = [results_by_index[i] for i in sorted(results_by_index)]
-                write_json(partial, settings.out_json, model=llm.model, provider=llm.provider)
-                write_csv(partial, settings.out_csv)
+    def progress(domain: str, msg: str) -> None:
+        console.print(f"[cyan]{domain:<18}[/] {msg}")
 
-        await asyncio.gather(*(_worker(idx, dom) for idx, dom in enumerate(domains)))
+    t0 = time.monotonic()
+    results = asyncio.run(enrich_domains(targets, settings, llm, progress))
 
-    return [results_by_index[i] for i in range(len(domains))]
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    settings = Settings.from_env(args.env_file)
-    if args.max_pages is not None:
-        settings.max_pages_per_domain = max(1, args.max_pages)
-    if args.max_steps is not None:
-        settings.max_agent_steps = max(1, args.max_steps)
-    if args.timeout is not None:
-        settings.page_timeout_seconds = max(3.0, args.timeout)
-    if args.concurrency is not None:
-        settings.domain_concurrency = max(1, args.concurrency)
-    if args.agentic_nav:
-        settings.enable_agentic_nav = True
-    if args.use_search:
-        settings.use_search = True
-    if args.out_json is not None:
-        settings.out_json = args.out_json
-    if args.out_csv is not None:
-        settings.out_csv = args.out_csv
-    settings.verbose = bool(args.verbose)
-
-    _configure_logging(settings.verbose)
-    console = Console()
-
-    domains = collect_domains(args.domains, args.input)
-    if not domains:
-        console.print("[red]No valid domains provided.[/red]")
-        return 1
-
-    console.print(f"[bold]Enriching {len(domains)} domain(s):[/bold] {', '.join(domains)}")
-    results = asyncio.run(_run_batch(domains, settings, console))
-    _render_summary_table(results, console)
-    console.print(f"[green]Saved JSON:[/green] {settings.out_json}")
-    console.print(f"[green]Saved CSV:[/green]  {settings.out_csv}")
-    return 0
+    out_json = write_json(results, args.output)
+    console.print()
+    console.print(summary_table(results))
+    console.print(f"\nJSON: {out_json}")
+    if args.csv:
+        console.print(f"CSV:  {write_csv(results, args.csv)}")
+    total_cost = sum(r.usage.estimated_cost_usd or 0 for r in results)
+    console.print(f"Total: {sum(r.usage.total_tokens for r in results):,} LLM tokens, "
+                  f"~${total_cost:.4f}, {time.monotonic() - t0:.1f}s")
+    for r in results:
+        for err in r.errors:
+            console.print(f"[yellow]{r.domain}: {err}[/]")
+    if args.log_file:
+        Path(args.log_file).parent.mkdir(parents=True, exist_ok=True)
+        console.save_text(args.log_file)
+    return 0 if any(r.status != "failed" for r in results) else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

@@ -1,3 +1,0 @@
-{
-  "note": "No fabricated data. Run `python -m lead_enricher` with your .env configured to generate authentic output for postman.com, supabase.com, and vapi.ai."
-}

@@ -1,80 +1,61 @@
-"""Offline unit tests for domain normalization, link discovery, and sitemap parsing."""
-
 from lead_enricher.discovery import (
-    canonicalize_url,
-    discover_links_from_html,
-    is_same_site,
-    normalize_domain,
-    parse_sitemap_xml,
+    extract_links,
+    normalize_url,
+    parse_sitemap,
+    plan_pages,
+    rank_candidates,
+    same_site,
+    score_url,
 )
 
-
-def test_normalize_domain_variants():
-    assert normalize_domain("https://www.Postman.com/pricing/") == "postman.com"
-    assert normalize_domain("http://supabase.com") == "supabase.com"
-    assert normalize_domain("  vapi.ai/docs  ") == "vapi.ai"
-    assert normalize_domain("www.example.io:443/about") == "example.io"
-    assert normalize_domain("") == ""
+BASE = "https://acme.com"
 
 
-def test_is_same_site():
-    assert is_same_site("postman.com", "postman.com")
-    assert is_same_site("www.postman.com", "postman.com")
-    assert is_same_site("blog.postman.com", "postman.com")
-    assert not is_same_site("notpostman.com", "postman.com")
-    assert not is_same_site("linkedin.com", "postman.com")
+def test_same_site_handles_www_and_subdomains():
+    assert same_site("https://www.acme.com/about", BASE)
+    assert same_site("https://blog.acme.com/x", BASE)
+    assert not same_site("https://acme.co/about", BASE)
+    assert not same_site("mailto:a@acme.com", BASE)
 
 
-def test_canonicalize_url_strips_tracking_and_rejects_noise():
-    assert (
-        canonicalize_url("/about/?utm_source=twitter&ref=abc#team", "https://acme.com/")
-        == "https://acme.com/about"
-    )
-    assert canonicalize_url("mailto:sales@acme.com", "https://acme.com/") is None
-    assert canonicalize_url("#pricing", "https://acme.com/") is None
-    assert canonicalize_url("/deck.pdf", "https://acme.com/") is None
-    assert canonicalize_url("javascript:void(0)", "https://acme.com/") is None
+def test_normalize_url_drops_fragments_queries_and_trailing_slash():
+    assert normalize_url("https://Acme.com/about/?utm=1#team") == "https://acme.com/about"
 
 
-def test_discover_links_ranks_high_signal_pages_first():
-    html = """
-    <html><body>
-      <a href="/login">Login</a>
-      <a href="https://twitter.com/acme">Twitter</a>
-      <a href="/blog/2024/01/some-post">Old Post</a>
-      <a href="/pricing">Pricing</a>
-      <a href="/about">About Us</a>
-      <a href="/team">Meet the Team</a>
-      <a href="/contact">Contact Sales</a>
-      <a href="/assets/whitepaper.pdf">Whitepaper</a>
-    </body></html>
-    """
-    links = discover_links_from_html(html, base_url="https://acme.com/", root_domain="acme.com")
-    urls = [link.url for link in links]
-
-    assert "https://acme.com/team" in urls
-    assert "https://acme.com/about" in urls
-    assert "https://acme.com/contact" in urls
-    assert "https://acme.com/login" not in urls
-    assert "https://twitter.com/acme" not in urls
-    assert "https://acme.com/assets/whitepaper.pdf" not in urls
-    # Team/about/contact must outrank blog/pricing
-    assert urls.index("https://acme.com/team") < urls.index("https://acme.com/pricing")
+def test_scoring_prefers_team_and_penalises_noise():
+    assert score_url(f"{BASE}/company/leadership")[0] == "team"
+    assert score_url(f"{BASE}/contact")[0] == "contact"
+    assert score_url(f"{BASE}/about")[1] > score_url(f"{BASE}/de/about")[1]
+    assert score_url(f"{BASE}/blog/2023/05/some-post")[1] <= 0
 
 
-def test_parse_sitemap_xml_extracts_high_signal_urls():
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
-    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-      <url><loc>https://acme.com/</loc></url>
-      <url><loc>https://acme.com/about</loc></url>
-      <url><loc>https://acme.com/contact</loc></url>
-      <url><loc>https://acme.com/blog/2024/01/news</loc></url>
-      <url><loc>https://other.com/about</loc></url>
-    </urlset>
-    """
-    links = parse_sitemap_xml(xml, "acme.com")
-    urls = [link.url for link in links]
-    assert "https://acme.com/about" in urls
-    assert "https://acme.com/contact" in urls
-    assert "https://other.com/about" not in urls
-    assert "https://acme.com/" not in urls
+def test_extract_links_filters_assets_auth_and_external():
+    html = """<a href="/about">About</a><a href="/login">Login</a><a href="/logo.png">x</a>
+              <a href="https://twitter.com/acme">t</a><a href="#top">top</a>
+              <a href="/about#mission">About again</a>"""
+    links = extract_links(html, BASE + "/")
+    assert links == [(BASE + "/about", "About")]
+
+
+def test_plan_covers_each_key_category_before_filling():
+    links = [(f"{BASE}/about", "About"), (f"{BASE}/team", "Team"), (f"{BASE}/contact", "Contact"),
+             (f"{BASE}/pricing", "Pricing"), (f"{BASE}/careers", "Careers")]
+    ranked = rank_candidates(links, [], BASE, exclude=set())
+    plan = plan_pages(ranked, 4)
+    assert {c.category for c in plan} == {"about", "team", "contact", "pricing"}
+
+
+def test_guesses_only_used_when_nothing_better():
+    ranked = rank_candidates([(f"{BASE}/company/about-us", "About")], [], BASE, exclude=set())
+    plan = plan_pages(ranked, 3)
+    assert plan[0].url == f"{BASE}/company/about-us"
+    assert sum(1 for c in plan if c.category == "about") == 1
+
+
+def test_sitemap_index_and_pages():
+    xml = (f"<sitemapindex><sitemap><loc>{BASE}/sitemap-pages.xml</loc></sitemap></sitemapindex>"
+           f"<urlset><url><loc>{BASE}/team/</loc></url><url><loc>https://other.com/x</loc></url>"
+           "</urlset>")
+    pages, children = parse_sitemap(xml, BASE)
+    assert children == [f"{BASE}/sitemap-pages.xml"]
+    assert pages == [f"{BASE}/team"]

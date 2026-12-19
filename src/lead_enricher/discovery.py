@@ -1,244 +1,213 @@
-"""Internal link discovery, canonicalization, URL scoring, and sitemap lookup."""
+"""Subpage discovery: find the pages most likely to hold company, team, contact and pricing info.
+
+Candidates come from three sources, then get scored and de-duplicated:
+
+1. Links on the homepage (anchor text + URL path keywords).
+2. ``sitemap.xml`` (catches pages linked only from JS menus).
+3. Conventional paths (/about, /team, /company, /contact, /pricing) as a last resort -
+   a 404 there is expected and handled.
+"""
 
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from urllib.parse import parse_qsl, urlencode, urldefrag, urljoin, urlparse, urlunparse
+from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
-import httpx
 from bs4 import BeautifulSoup
 
-SKIP_EXTENSIONS = frozenset(
-    {
-        ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
-        ".zip", ".tar", ".gz", ".mp4", ".mp3", ".webm", ".woff", ".woff2",
-        ".ttf", ".css", ".js", ".json", ".xml", ".csv",
-    }
-)
+# category -> (weight, URL/anchor keywords)
+CATEGORIES: dict[str, tuple[int, tuple[str, ...]]] = {
+    "team": (12, ("team", "leadership", "founders", "people", "management", "our-team",
+                  "who-we-are", "meet-the")),
+    "about": (10, ("about", "about-us", "our-story", "story", "mission", "company")),
+    "contact": (9, ("contact", "contact-us", "support", "get-in-touch", "sales", "talk-to")),
+    "pricing": (7, ("pricing", "plans", "price")),
+    "press": (3, ("press", "newsroom", "media-kit", "news")),
+    "careers": (2, ("careers", "jobs")),
+}
+CATEGORY_PRIORITY = ["home", "about", "team", "contact", "pricing", "press", "careers", "other"]
 
-SKIP_QUERY_KEYS = frozenset(
-    {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "fbclid", "gclid"}
-)
+FALLBACK_PATHS = ["/about", "/about-us", "/company", "/team", "/contact", "/pricing"]
 
-# Paths that rarely add enrichment signal and waste crawl budget
-LOW_VALUE_PATTERNS = re.compile(
-    r"/(login|signin|sign-in|signup|sign-up|register|auth|oauth|dashboard|app|status|changelog|"
-    r"blog/page|tag/|category/|author/|search|cart|checkout|download|events|webinars|press-kit|"
-    r"docs/|api/|reference/|tutorials/|community/forum)",
+_SKIP_PATH = re.compile(
+    r"/(login|log-in|signin|sign-in|signup|sign-up|register|logout|cart|checkout|account|"
+    r"legal|privacy|terms|cookie|gdpr|dpa|security\.txt|status|cdn-cgi|wp-admin|feed|rss|"
+    r"docs?|api-reference|changelog|tag|tags|category|author)(/|$)",
     re.IGNORECASE,
 )
-
-# Priority keywords -> (page_type, base_score)
-PATH_PRIORITY_RULES: tuple[tuple[re.Pattern[str], str, int], ...] = (
-    (re.compile(r"/(team|leadership|founders|people|executives|management|board)\b", re.I), "team", 100),
-    (re.compile(r"/(about|about-us|company|who-we-are|our-story|mission)\b", re.I), "about", 95),
-    (re.compile(r"/(contact|contact-us|get-in-touch|talk-to-us|sales|demo)\b", re.I), "contact", 90),
-    (re.compile(r"/(pricing|plans|enterprise)\b", re.I), "pricing", 75),
-    (re.compile(r"/(security|trust|compliance|support|help)\b", re.I), "support", 70),
-    (re.compile(r"/(careers|jobs|join-us)\b", re.I), "careers", 65),
-    (re.compile(r"/(product|products|platform|features|solutions|overview)\b", re.I), "product", 60),
-    (re.compile(r"/(legal|privacy|terms|imprint|impressum)\b", re.I), "legal", 55),
-    (re.compile(r"/(press|newsroom|media)\b", re.I), "press", 50),
+_SKIP_EXT = re.compile(
+    r"\.(png|jpe?g|gif|svg|webp|ico|pdf|zip|gz|mp4|mov|webm|mp3|css|js|json|xml|txt|woff2?)$",
+    re.IGNORECASE,
 )
-
-ANCHOR_HINTS: tuple[tuple[re.Pattern[str], str, int], ...] = (
-    (re.compile(r"\b(team|leadership|founders?)\b", re.I), "team", 35),
-    (re.compile(r"\b(about|company|our story)\b", re.I), "about", 30),
-    (re.compile(r"\b(contact|sales|get in touch|support)\b", re.I), "contact", 30),
-    (re.compile(r"\b(pricing|plans|enterprise)\b", re.I), "pricing", 15),
-    (re.compile(r"\b(security|trust|careers|privacy|terms)\b", re.I), "support", 10),
-)
+_LOCALE_PREFIX = re.compile(r"^/(?!en(?:-[a-z]{2})?/)[a-z]{2}(?:-[a-z]{2})?/", re.IGNORECASE)
+_DATED_POST = re.compile(r"/20\d\d/|/blog/.+", re.IGNORECASE)
 
 
-@dataclass(slots=True, frozen=True)
-class DiscoveredLink:
-    """A canonicalized, scored internal URL candidate."""
-
+@dataclass(frozen=True)
+class Candidate:
     url: str
-    page_type: str
+    anchor: str
     score: int
-    anchor_text: str = ""
+    category: str
+    source: str  # "home" | "sitemap" | "guess" | "page"
 
 
-def normalize_domain(raw: str) -> str:
-    """Normalize arbitrary user input (`https://www.Foo.com/bar`) to bare host (`foo.com`)."""
-    cleaned = raw.strip().lower()
-    if not cleaned:
-        return ""
-    if "://" not in cleaned:
-        cleaned = f"https://{cleaned}"
-    parsed = urlparse(cleaned)
-    host = parsed.netloc or parsed.path.split("/", 1)[0]
-    host = host.split(":", 1)[0].strip(".")
-    if host.startswith("www."):
-        host = host[4:]
-    return host
+def registrable_host(host: str) -> str:
+    host = host.lower().split(":")[0]
+    return host[4:] if host.startswith("www.") else host
 
 
-def is_same_site(url_host: str, root_domain: str) -> bool:
-    """Return True if `url_host` matches `root_domain` or is one of its subdomains."""
-    host = url_host.lower().split(":", 1)[0].strip(".")
-    root = normalize_domain(root_domain)
-    if not host or not root:
+def same_site(url: str, base_url: str) -> bool:
+    a, b = urlsplit(url), urlsplit(base_url)
+    if a.scheme not in ("http", "https"):
         return False
-    return host == root or host.endswith(f".{root}")
+    ha, hb = registrable_host(a.netloc), registrable_host(b.netloc)
+    if a.port != b.port and (a.port or b.port) and ha in ("localhost", "127.0.0.1"):
+        return False
+    return ha == hb or ha.endswith("." + hb)
 
 
-def canonicalize_url(raw_url: str, base_url: str) -> str | None:
-    """Resolve relative links, strip fragments/tracking params, and reject non-HTTP URLs."""
-    if not raw_url:
-        return None
-    stripped = raw_url.strip()
-    if stripped.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
-        return None
-
-    joined = urljoin(base_url, stripped)
-    joined, _ = urldefrag(joined)
-    parsed = urlparse(joined)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return None
-
-    path = parsed.path or "/"
-    lower_path = path.lower()
-    if any(lower_path.endswith(ext) for ext in SKIP_EXTENSIONS):
-        return None
-
-    # Drop tracking query parameters
-    query_pairs = [
-        (k, v)
-        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
-        if k.lower() not in SKIP_QUERY_KEYS
-    ]
-    query = urlencode(query_pairs)
-
-    if path != "/" and path.endswith("/"):
+def normalize_url(url: str) -> str:
+    url, _ = urldefrag(url)
+    parts = urlsplit(url)
+    path = re.sub(r"/{2,}", "/", parts.path or "/")
+    if len(path) > 1:
         path = path.rstrip("/")
-
-    return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, "", query, ""))
-
-
-def classify_and_score_url(url: str, anchor_text: str = "") -> tuple[str, int]:
-    """Assign a page type and relevance score to an internal URL."""
-    parsed = urlparse(url)
-    path = parsed.path or "/"
-
-    if path == "/":
-        return ("homepage", 10)
-
-    if LOW_VALUE_PATTERNS.search(path):
-        return ("low_value", 0)
-
-    # Penalize very deep paths (e.g. /blog/2024/01/post-slug)
-    depth = len([seg for seg in path.split("/") if seg])
-    score = max(0, 20 - max(0, depth - 2) * 8)
-    page_type = "other"
-
-    for pattern, p_type, base_score in PATH_PRIORITY_RULES:
-        if pattern.search(path):
-            page_type = p_type
-            score = base_score - max(0, depth - 1) * 5
-            break
-
-    hint = anchor_text.strip()
-    if hint:
-        for pattern, p_type, bonus in ANCHOR_HINTS:
-            if pattern.search(hint):
-                if page_type == "other":
-                    page_type = p_type
-                score += bonus
-                break
-
-    if parsed.query:
-        score -= 10
-
-    return (page_type, max(0, score))
+    # Drop tracking-style query strings; content pages rarely need them.
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, "", ""))
 
 
-def discover_links_from_html(
-    html: str,
-    base_url: str,
-    root_domain: str,
-    exclude_urls: set[str] | None = None,
-) -> list[DiscoveredLink]:
-    """Extract, canonicalize, filter, and rank same-site links from raw HTML."""
+def categorize(url: str, anchor: str = "") -> tuple[str, int]:
+    path = urlsplit(url).path.lower()
+    text = anchor.lower()
+    if path in ("", "/"):
+        return "home", 0
+    best_cat, best_score = "other", 0
+    segments = [s for s in path.split("/") if s]
+    for cat, (weight, keywords) in CATEGORIES.items():
+        score = 0
+        for kw in keywords:
+            if any(seg == kw or seg.startswith(kw + "-") or seg.endswith("-" + kw)
+                   for seg in segments):
+                score = max(score, weight + 2)
+            elif kw in path:
+                score = max(score, weight)
+            if re.search(rf"\b{re.escape(kw.replace('-', ' '))}\b", text):
+                score = max(score, weight + 1)
+        if score > best_score:
+            best_cat, best_score = cat, score
+    return best_cat, best_score
+
+
+def score_url(url: str, anchor: str = "") -> tuple[str, int]:
+    category, score = categorize(url, anchor)
+    path = urlsplit(url).path
+    if score == 0:
+        return category, 0
+    depth = len([s for s in path.split("/") if s])
+    score -= max(0, depth - 2) * 2          # deep pages are usually articles
+    if _LOCALE_PREFIX.match(path):
+        score -= 6                          # /de/about duplicates /about
+    if _DATED_POST.search(path) and category not in ("team", "about"):
+        score -= 6
+    return category, score
+
+
+def extract_links(html: str, page_url: str) -> list[tuple[str, str]]:
+    """Return (absolute_url, anchor_text) for every same-site, crawlable link on the page."""
     soup = BeautifulSoup(html, "lxml")
-    excluded = exclude_urls or set()
-    best_by_url: dict[str, DiscoveredLink] = {}
-
-    for tag in soup.find_all("a", href=True):
-        canonical = canonicalize_url(str(tag["href"]), base_url)
-        if not canonical or canonical in excluded:
+    base_tag = soup.find("base", href=True)
+    base = urljoin(page_url, str(base_tag["href"])) if base_tag else page_url
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if not href or href.startswith(("mailto:", "tel:", "javascript:", "#", "data:")):
             continue
-
-        parsed = urlparse(canonical)
-        if not is_same_site(parsed.netloc, root_domain):
+        absolute = normalize_url(urljoin(base, href))
+        if not same_site(absolute, page_url):
             continue
-
-        # Skip deep blog subdomains or documentation portals unless scored high
-        if parsed.netloc.startswith(("docs.", "status.", "app.", "console.", "dashboard.")):
+        path = urlsplit(absolute).path
+        if _SKIP_EXT.search(path) or _SKIP_PATH.search(path):
             continue
-
-        anchor_text = " ".join(tag.get_text(" ", strip=True).split())[:80]
-        page_type, score = classify_and_score_url(canonical, anchor_text)
-        if score <= 0 or page_type == "homepage":
+        if absolute in seen:
             continue
+        seen.add(absolute)
+        anchor = " ".join(a.get_text(" ", strip=True).split())[:80]
+        if not anchor:
+            anchor = str(a.get("aria-label") or a.get("title") or "")[:80]
+        out.append((absolute, anchor))
+    return out
 
-        candidate = DiscoveredLink(url=canonical, page_type=page_type, score=score, anchor_text=anchor_text)
-        prev = best_by_url.get(canonical)
-        if prev is None or candidate.score > prev.score:
-            best_by_url[canonical] = candidate
 
-    return sorted(best_by_url.values(), key=lambda item: (-item.score, len(item.url), item.url))
+def parse_sitemap(xml: str, base_url: str, limit: int = 2000) -> tuple[list[str], list[str]]:
+    """Return (page_urls, child_sitemap_urls) from a sitemap or sitemap index."""
+    locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml, flags=re.IGNORECASE)[:limit]
+    pages, children = [], []
+    for loc in locs:
+        loc = loc.replace("&amp;", "&")
+        if not same_site(loc, base_url):
+            continue
+        if loc.lower().endswith(".xml") or "sitemap" in loc.lower().rsplit("/", 1)[-1]:
+            children.append(loc)
+        else:
+            pages.append(normalize_url(loc))
+    return pages, children
 
 
-async def discover_sitemap_links(
-    root_domain: str,
-    *,
-    timeout_seconds: float = 8.0,
-    user_agent: str = "lead-enrichment-agent/0.1",
-    max_urls: int = 20,
-) -> list[DiscoveredLink]:
-    """Fetch `/sitemap.xml` opportunistically to surface high-signal pages (about/team/contact)."""
-    sitemap_url = f"https://{normalize_domain(root_domain)}/sitemap.xml"
-    try:
-        async with httpx.AsyncClient(
-            timeout=timeout_seconds,
-            follow_redirects=True,
-            headers={"User-Agent": user_agent},
-        ) as client:
-            resp = await client.get(sitemap_url)
-            if resp.status_code != 200 or len(resp.content) > 2_000_000:
-                return []
-            xml_text = resp.text
-    except Exception:
+def rank_candidates(
+    home_links: list[tuple[str, str]],
+    sitemap_urls: list[str],
+    base_url: str,
+    exclude: set[str],
+) -> list[Candidate]:
+    pool: dict[str, Candidate] = {}
+
+    def add(url: str, anchor: str, source: str, bonus: int) -> None:
+        url = normalize_url(url)
+        if url in exclude:
+            return
+        category, score = score_url(url, anchor)
+        if score <= 0:
+            return
+        cand = Candidate(url, anchor, score + bonus, category, source)
+        if url not in pool or pool[url].score < cand.score:
+            pool[url] = cand
+
+    for url, anchor in home_links:
+        add(url, anchor, "home", 2)            # linked from homepage = likely canonical
+    for url in sitemap_urls:
+        add(url, "", "sitemap", 0)
+    root = f"{urlsplit(base_url).scheme}://{urlsplit(base_url).netloc}"
+    for path in FALLBACK_PATHS:
+        add(root + path, "", "guess", -3)       # only wins if nothing better exists
+    return sorted(pool.values(), key=lambda c: (-c.score, len(c.url)))
+
+
+def plan_pages(candidates: list[Candidate], budget: int) -> list[Candidate]:
+    """Pick up to `budget` pages: best page per key category first, then fill by score."""
+    if budget <= 0:
         return []
+    chosen: list[Candidate] = []
+    guessed_categories: set[str] = set()
+    for cat in ("about", "team", "contact", "pricing"):
+        best = next((c for c in candidates if c.category == cat), None)
+        if best and len(chosen) < budget:
+            chosen.append(best)
+            if best.source == "guess":
+                guessed_categories.add(cat)
+    for cand in candidates:
+        if len(chosen) >= budget:
+            break
+        if cand in chosen:
+            continue
+        # Don't spend budget on more blind guesses for a category we already cover.
+        if cand.source == "guess" and any(c.category == cand.category for c in chosen):
+            continue
+        chosen.append(cand)
+    return chosen
 
-    return parse_sitemap_xml(xml_text, root_domain, max_urls=max_urls)
 
-
-def parse_sitemap_xml(xml_text: str, root_domain: str, max_urls: int = 20) -> list[DiscoveredLink]:
-    """Parse sitemap XML text and return ranked high-signal internal links."""
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return []
-
-    discovered: dict[str, DiscoveredLink] = {}
-    for elem in root.iter():
-        if elem.tag.endswith("loc") and elem.text:
-            canonical = canonicalize_url(elem.text.strip(), f"https://{normalize_domain(root_domain)}/")
-            if not canonical:
-                continue
-            parsed = urlparse(canonical)
-            if not is_same_site(parsed.netloc, root_domain):
-                continue
-            page_type, score = classify_and_score_url(canonical)
-            if score >= 50 and page_type != "homepage":
-                prev = discovered.get(canonical)
-                if prev is None or score > prev.score:
-                    discovered[canonical] = DiscoveredLink(url=canonical, page_type=page_type, score=score)
-
-    ranked = sorted(discovered.values(), key=lambda item: (-item.score, len(item.url), item.url))
-    return ranked[:max_urls]
+def page_category(url: str) -> str:
+    return categorize(url)[0]

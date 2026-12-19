@@ -1,12 +1,8 @@
-"""Autonomous Lead Enrichment Agent package."""
+"""Autonomous lead enrichment agent."""
 
-from lead_enricher.config import Settings
-from lead_enricher.schemas import CompanyEnrichment, ContactPoint, LeadershipMember
+from .config import Settings, load_settings
+from .models import CompanyExtraction, EnrichmentResult
+from .pipeline import enrich_domains
 
-__all__ = [
-    "CompanyEnrichment",
-    "ContactPoint",
-    "LeadershipMember",
-    "Settings",
-]
-__version__ = "0.1.0"
+__all__ = ["CompanyExtraction", "EnrichmentResult", "Settings", "enrich_domains", "load_settings"]
+__version__ = "1.0.0"
