@@ -1,0 +1,445 @@
+[
+  {
+    "domain": "postman.com",
+    "status": "success",
+    "company_name": "Postman",
+    "company_overview": "Postman is a leading collaboration platform and API platform designed to manage the entire API lifecycle for humans and AI agents. It provides a single source of truth and tools for designing, testing, mocking, securing, and deploying APIs quickly and accurately.",
+    "target_audience": "Developers, platform teams, engineering leaders, QA teams, and enterprise organizations building and managing APIs.",
+    "contact_emails": [
+      "info@postman.com",
+      "accommodations@postman.com",
+      "info-jp@postman.com"
+    ],
+    "leadership": [
+      {
+        "name": "Abhinav Asthana",
+        "role": "CEO/Co-Founder",
+        "linkedin_url": "https://www.linkedin.com/in/abhinavasthana",
+        "linkedin_source": "website",
+        "source": "website"
+      },
+      {
+        "name": "Ankit Sobti",
+        "role": "CTO/Co-Founder",
+        "linkedin_url": "https://www.linkedin.com/in/ankit-sobti",
+        "linkedin_source": "website",
+        "source": "website"
+      },
+      {
+        "name": "Abhijit Kane",
+        "role": "Product Architect/Co-Founder",
+        "linkedin_url": "https://www.linkedin.com/in/abhijitkane",
+        "linkedin_source": "website",
+        "source": "website"
+      }
+    ],
+    "confidence_score": 1.0,
+    "confidence_breakdown": {
+      "completeness": 1.0,
+      "page_coverage": 1.0,
+      "llm_self_assessment": 1.0,
+      "hallucination_rate": 0.0
+    },
+    "llm_confidence_rationale": "The company overview, ICP target audience, public contact emails, and founders with exact roles and LinkedIn profiles are all clearly supported by the provided text.",
+    "pages": [
+      {
+        "url": "https://www.postman.com/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "home",
+        "raw_chars": 427220,
+        "clean_chars": 3389,
+        "error": null
+      },
+      {
+        "url": "https://www.postman.com/company/careers/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "about",
+        "raw_chars": 283767,
+        "clean_chars": 5684,
+        "error": null
+      },
+      {
+        "url": "https://www.postman.com/solutions/partner-api-management/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 370455,
+        "clean_chars": 7028,
+        "error": null
+      },
+      {
+        "url": "https://www.postman.com/company/contact-us/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "contact",
+        "raw_chars": 268492,
+        "clean_chars": 1313,
+        "error": null
+      },
+      {
+        "url": "https://www.postman.com/pricing/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "pricing",
+        "raw_chars": 1158806,
+        "clean_chars": 35450,
+        "error": null
+      },
+      {
+        "url": "https://www.postman.com/company/press-media/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "about",
+        "raw_chars": 271639,
+        "clean_chars": 3714,
+        "error": null
+      },
+      {
+        "url": "https://www.postman.com/solutions/api-lifecycle-management/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 381111,
+        "clean_chars": 9279,
+        "error": null
+      }
+    ],
+    "agent_trace": [],
+    "errors": [],
+    "warnings": [],
+    "crawl": {
+      "pages_attempted": 7,
+      "pages_ok": 7,
+      "pages_rendered_with_browser": 0,
+      "raw_html_tokens_est": 790373,
+      "llm_context_tokens_est": 6935,
+      "token_reduction_pct": 99.1
+    },
+    "usage": {
+      "llm_calls": 1,
+      "prompt_tokens": 7063,
+      "completion_tokens": 364,
+      "total_tokens": 7427,
+      "estimated_cost_usd": 0.003029
+    },
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "duration_seconds": 13.7,
+    "generated_at": "2026-12-20T12:00:48+00:00"
+  },
+  {
+    "domain": "supabase.com",
+    "status": "success",
+    "company_name": "Supabase",
+    "company_overview": "Supabase is an open source Postgres development platform that provides backend infrastructure for applications. Its core product offers a full Postgres database combined with built-in authentication, instant APIs, edge functions, realtime data synchronization, storage, and vector embeddings.",
+    "target_audience": "Developers, engineering teams, and startups building production-grade web and mobile applications using Postgres.",
+    "contact_emails": [
+      "abuse@supabase.com",
+      "legal@supabase.com",
+      "privacy@supabase.com",
+      "security@supabase.com",
+      "help-events@supabase.com"
+    ],
+    "leadership": [
+      {
+        "name": "Tracy Lane",
+        "role": "General Counsel",
+        "linkedin_url": "https://www.linkedin.com/in/tracy-lane-5baa7023",
+        "linkedin_source": "search",
+        "source": "website"
+      }
+    ],
+    "confidence_score": 0.91,
+    "confidence_breakdown": {
+      "completeness": 0.88,
+      "page_coverage": 1.0,
+      "llm_self_assessment": 0.9,
+      "hallucination_rate": 0.0
+    },
+    "llm_confidence_rationale": "The company overview, target audience, contact emails, and leadership role are all clearly documented in the website text.",
+    "pages": [
+      {
+        "url": "https://supabase.com/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "home",
+        "raw_chars": 388105,
+        "clean_chars": 4109,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/company",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "about",
+        "raw_chars": 191238,
+        "clean_chars": 2718,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/pricing",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "pricing",
+        "raw_chars": 410988,
+        "clean_chars": 20323,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/auth",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 376876,
+        "clean_chars": 4805,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/support",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "contact",
+        "raw_chars": 86676,
+        "clean_chars": 795,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/features/management-api",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 98285,
+        "clean_chars": 2216,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/solutions/innovation-teams",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 270755,
+        "clean_chars": 9047,
+        "error": null
+      },
+      {
+        "url": "https://supabase.com/contact-us",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "contact",
+        "raw_chars": 76684,
+        "clean_chars": 1528,
+        "error": null
+      }
+    ],
+    "agent_trace": [],
+    "errors": [],
+    "warnings": [],
+    "crawl": {
+      "pages_attempted": 8,
+      "pages_ok": 8,
+      "pages_rendered_with_browser": 0,
+      "raw_html_tokens_est": 474902,
+      "llm_context_tokens_est": 6918,
+      "token_reduction_pct": 98.5
+    },
+    "usage": {
+      "llm_calls": 1,
+      "prompt_tokens": 7587,
+      "completion_tokens": 237,
+      "total_tokens": 7824,
+      "estimated_cost_usd": 0.002869
+    },
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "duration_seconds": 10.31,
+    "generated_at": "2026-12-20T12:00:48+00:00"
+  },
+  {
+    "domain": "vapi.ai",
+    "status": "success",
+    "company_name": "Vapi",
+    "company_overview": "Vapi is a developer platform that enables users to build, test, and deploy advanced conversational voice AI agents. The platform offers a unified orchestration infrastructure with real-time monitoring and enterprise-grade configurability for voice applications.",
+    "target_audience": "Developers and engineering teams building conversational voice AI applications, ranging from early-stage builders to enterprise organizations.",
+    "contact_emails": [
+      "support@vapi.ai"
+    ],
+    "leadership": [],
+    "confidence_score": 0.79,
+    "confidence_breakdown": {
+      "completeness": 0.6,
+      "page_coverage": 1.0,
+      "llm_self_assessment": 0.9,
+      "hallucination_rate": 0.0
+    },
+    "llm_confidence_rationale": "The company name, overview, target audience, and support email are clearly supported by the website content, though no individual leaders are named with explicit executive roles.",
+    "pages": [
+      {
+        "url": "https://vapi.ai/",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "home",
+        "raw_chars": 222543,
+        "clean_chars": 3031,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/blog/history-of-text-to-speech",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "about",
+        "raw_chars": 416439,
+        "clean_chars": 18366,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/pricing",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "pricing",
+        "raw_chars": 217176,
+        "clean_chars": 5364,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/sales",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "contact",
+        "raw_chars": 251142,
+        "clean_chars": 900,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/custom-agents/freight-claims-management",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 116087,
+        "clean_chars": 2509,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/blog/meet-the-winners-of-the-vapi-build-challenge-2025",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 339493,
+        "clean_chars": 7757,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/custom-agents/sales-team-agent",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 115540,
+        "clean_chars": 2395,
+        "error": null
+      },
+      {
+        "url": "https://docs.vapi.ai/support",
+        "status": 200,
+        "ok": true,
+        "via": "http",
+        "category": "contact",
+        "raw_chars": 354659,
+        "clean_chars": 2237,
+        "error": null
+      },
+      {
+        "url": "https://vapi.ai/team",
+        "status": 404,
+        "ok": false,
+        "via": "http",
+        "category": "team",
+        "raw_chars": 78080,
+        "clean_chars": 0,
+        "error": "HTTP 404"
+      },
+      {
+        "url": "https://vapi.ai/about",
+        "status": 404,
+        "ok": false,
+        "via": "http",
+        "category": "about",
+        "raw_chars": 78080,
+        "clean_chars": 0,
+        "error": "HTTP 404"
+      },
+      {
+        "url": "https://vapi.ai/about-us",
+        "status": 404,
+        "ok": false,
+        "via": "http",
+        "category": "about",
+        "raw_chars": 78080,
+        "clean_chars": 0,
+        "error": "HTTP 404"
+      }
+    ],
+    "agent_trace": [
+      {
+        "step": 1,
+        "gaps": [
+          "leadership"
+        ],
+        "chosen_urls": [
+          "https://vapi.ai/team",
+          "https://vapi.ai/about",
+          "https://vapi.ai/about-us"
+        ],
+        "reason": "These pages are the most likely to contain information about the company's leadership and team members.",
+        "decided_by": "llm"
+      }
+    ],
+    "errors": [],
+    "warnings": [
+      "https://vapi.ai/team: HTTP 404",
+      "https://vapi.ai/about: HTTP 404",
+      "https://vapi.ai/about-us: HTTP 404"
+    ],
+    "crawl": {
+      "pages_attempted": 11,
+      "pages_ok": 8,
+      "pages_rendered_with_browser": 0,
+      "raw_html_tokens_est": 508270,
+      "llm_context_tokens_est": 6926,
+      "token_reduction_pct": 98.6
+    },
+    "usage": {
+      "llm_calls": 2,
+      "prompt_tokens": 7926,
+      "completion_tokens": 232,
+      "total_tokens": 8158,
+      "estimated_cost_usd": 0.002958
+    },
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "duration_seconds": 13.5,
+    "generated_at": "2026-12-20T12:00:48+00:00"
+  }
+]
